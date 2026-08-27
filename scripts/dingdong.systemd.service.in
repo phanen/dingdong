@@ -1,0 +1,14 @@
+[Unit]
+Description=dingdong Wayland notification daemon
+Documentation=https://github.com/dingdong
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.Notifications
+ExecStart=@bindir@/dingdong
+Slice=session.slice
+
+[Install]
+WantedBy=graphical-session.target

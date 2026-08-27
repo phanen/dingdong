@@ -1,0 +1,12 @@
+# zig build artifacts
+zig-pkg/
+.zig-cache/
+zig-out/
+
+# build artifacts
+*.o
+*.obj
+
+# all deps/ contents are either zig fetch cache (zig-pkg) or
+# local-only reference material; nothing is vendored.
+deps/
