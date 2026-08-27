@@ -10,6 +10,7 @@ const log = std.log.scoped(.notifier);
 const surface_width_px: u32 = 320;
 const surface_height_min_px: u32 = 80;
 const surface_height_max_px: u32 = 600;
+const max_entries: u32 = 20;
 
 const body_line_offset_px: i32 = 18;
 
@@ -123,9 +124,18 @@ pub const Notifier = struct {
     }
 
     pub fn present(self: *Notifier, params: PresentParams) PresentError!u32 {
-        assert(params.deadline_ms > 0); // real future instant or never_deadline_ms
+        assert(params.deadline_ms > 0);
 
         self.reapDeadSlots(params.ctx, params.on_closed);
+
+        // Evict oldest when at capacity to bound memory (each entry holds a
+        // ~512KB shm buffer).
+        if (self.entries.items.len >= max_entries) {
+            const oldest = self.entries.items[0].id;
+            _ = self.closeByID(oldest) catch |err| {
+                log.err("present: evict oldest ({d}) failed: {s}", .{ oldest, @errorName(err) });
+            };
+        }
 
         const slot = try self.createAndPaintSlot(params);
         errdefer destroySlot(self.io, self.allocator, slot);
