@@ -37,18 +37,20 @@ pub const ClosedReason = enum(u32) {
     close_request = 3,
 };
 
-const background_low: render.Color = .{ .r = 0x2e, .g = 0x36, .b = 0x44, .a = 0xff };
-const background_normal: render.Color = .{ .r = 0x1e, .g = 0x1e, .b = 0x2e, .a = 0xff };
-const background_critical: render.Color = .{ .r = 0x6e, .g = 0x16, .b = 0x16, .a = 0xff };
+const bc = struct {
+    const low: render.Color = .{ .r = 0x2e, .g = 0x36, .b = 0x44, .a = 0xff };
+    const normal: render.Color = .{ .r = 0x1e, .g = 0x1e, .b = 0x2e, .a = 0xff };
+    const critical: render.Color = .{ .r = 0x6e, .g = 0x16, .b = 0x16, .a = 0xff };
+};
 
 const summary_color: render.Color = .{ .r = 0xff, .g = 0xff, .b = 0xff, .a = 0xff };
 const body_color: render.Color = .{ .r = 0xcc, .g = 0xcc, .b = 0xcc, .a = 0xff };
 
 fn paintNotification(image: *render.Image, summary: [:0]const u8, body: [:0]const u8, urgency: Urgency) void {
     const background: render.Color = switch (urgency) {
-        .low => background_low,
-        .normal => background_normal,
-        .critical => background_critical,
+        .low => bc.low,
+        .normal => bc.normal,
+        .critical => bc.critical,
     };
     image.paintBackground(background);
     image.paintTextLine(summary, summary_color, 0);
@@ -77,6 +79,23 @@ pub const PresentError = layer_shell.Surface.InitError ||
     render.Image.InitError ||
     error{OutOfMemory};
 
+// Data-only notification waiting for a visible slot.  Strings are
+// heap-allocated copies (GVariant source may be freed before promotion).
+const PendingNotif = struct {
+    id: u32,
+    deadline_ms: u64,
+    ctx: ?*anyopaque,
+    on_closed: ?*const fn (ctx: *anyopaque, id: u32, reason: ClosedReason) void,
+    summary: [:0]const u8,
+    body: [:0]const u8,
+    urgency: Urgency,
+
+    fn deinit(p: *PendingNotif, allocator: std.mem.Allocator) void {
+        allocator.free(p.summary);
+        allocator.free(p.body);
+    }
+};
+
 pub const PresentParams = struct {
     ctx: ?*anyopaque,
     on_closed: ?*const fn (ctx: *anyopaque, id: u32, reason: ClosedReason) void,
@@ -88,12 +107,12 @@ pub const PresentParams = struct {
 
 pub const Notifier = struct {
     entries: std.ArrayList(Entry) = .empty,
+    pending: std.ArrayList(PendingNotif) = .empty,
     dead_slots: std.ArrayList(Entry) = .empty,
     next_id: u32 = 1,
     client: *wayland_client.Client,
     allocator: std.mem.Allocator,
     io: std.Io,
-    // For emitting NotificationClosed from expiry callback.
     signal_ctx: ?*anyopaque = null,
     signal_cb: ?*const fn (ctx: *anyopaque, id: u32, reason: ClosedReason) void = null,
 
@@ -119,6 +138,8 @@ pub const Notifier = struct {
         for (self.entries.items) |entry| {
             destroySlot(self.io, self.allocator, entry.slot);
         }
+        for (self.pending.items) |*p| p.deinit(self.allocator);
+        self.pending.deinit(self.allocator);
         logDisplayFlushErr(self.client.display);
         self.entries.deinit(self.allocator);
     }
@@ -128,19 +149,40 @@ pub const Notifier = struct {
 
         self.reapDeadSlots(params.ctx, params.on_closed);
 
-        // Evict oldest when at capacity to bound memory (each entry holds a
-        // ~512KB shm buffer).
+        const id = self.nextId();
+
         if (self.entries.items.len >= max_entries) {
-            const oldest = self.entries.items[0].id;
-            _ = self.closeByID(oldest) catch |err| {
-                log.err("present: evict oldest ({d}) failed: {s}", .{ oldest, @errorName(err) });
+            // At capacity: store as data-only, no buffer allocated.
+            const p = try self.pending.addOne(self.allocator);
+            errdefer _ = self.pending.pop();
+            p.* = .{
+                .id = id,
+                .deadline_ms = params.deadline_ms,
+                .ctx = params.ctx,
+                .on_closed = params.on_closed,
+                .summary = try self.allocator.dupeZ(u8, params.summary),
+                .body = try self.allocator.dupeZ(u8, params.body),
+                .urgency = params.urgency,
             };
+            return id;
         }
 
         const slot = try self.createAndPaintSlot(params);
         errdefer destroySlot(self.io, self.allocator, slot);
 
-        return self.insertEntry(slot, params);
+        try self.entries.append(self.allocator, .{
+            .id = id,
+            .deadline_ms = params.deadline_ms,
+            .slot = slot,
+        });
+        return id;
+    }
+
+    fn nextId(self: *Notifier) u32 {
+        const id = self.next_id;
+        self.next_id += 1;
+        if (self.next_id == 0) self.next_id = 1;
+        return id;
     }
 
     fn createAndPaintSlot(self: *Notifier, params: PresentParams) PresentError!*Slot {
@@ -191,21 +233,6 @@ pub const Notifier = struct {
         return slot;
     }
 
-    fn insertEntry(self: *Notifier, slot: *Slot, params: PresentParams) !u32 {
-        // Skip 0 on wrap (reserved as invalid).
-        const id = self.next_id;
-        self.next_id += 1;
-        if (self.next_id == 0) self.next_id = 1;
-
-        try self.entries.append(self.allocator, .{
-            .id = id,
-            .deadline_ms = params.deadline_ms,
-            .slot = slot,
-        });
-
-        return id;
-    }
-
     pub fn closeExpired(self: *Notifier, now_ms: u64) !u32 {
         assert(now_ms > 0);
 
@@ -245,12 +272,41 @@ pub const Notifier = struct {
             assert(ctx != null);
             for (self.dead_slots.items) |item| cb(ctx.?, item.id, item.reason.?);
         }
-        // Batch: destroy all slots before single display flush.
         if (self.dead_slots.items.len > 0) {
             for (self.dead_slots.items) |item| destroySlot(self.io, self.allocator, item.slot);
             logDisplayFlushErr(self.client.display);
         }
         self.dead_slots.clearRetainingCapacity();
+        // Slot freed; promote the next pending notification.
+        self.promotePending();
+    }
+
+    fn promotePending(self: *Notifier) void {
+        while (self.pending.items.len > 0 and self.entries.items.len < max_entries) {
+            var p = self.pending.orderedRemove(0);
+            defer p.deinit(self.allocator);
+
+            const params = PresentParams{
+                .ctx = p.ctx,
+                .on_closed = p.on_closed,
+                .summary = p.summary,
+                .body = p.body,
+                .deadline_ms = p.deadline_ms,
+                .urgency = p.urgency,
+            };
+            const slot = self.createAndPaintSlot(params) catch |err| {
+                log.err("promotePending: createAndPaintSlot failed: {s}", .{@errorName(err)});
+                return;
+            };
+            self.entries.append(self.allocator, .{
+                .id = p.id,
+                .deadline_ms = p.deadline_ms,
+                .slot = slot,
+            }) catch {
+                destroySlot(self.io, self.allocator, slot);
+                return;
+            };
+        }
     }
 
     pub fn closeByID(self: *Notifier, id: u32) !?u32 {
