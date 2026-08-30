@@ -163,6 +163,25 @@ pub fn build(b: *std.Build) void {
         ).step,
     );
 
+    // D-Bus activation: auto-start on notify-send.
+    const dbus_tpl = @embedFile("scripts/dingdong.dbus.service");
+    const dbus_rendered = std.mem.replaceOwned(
+        u8,
+        b.allocator,
+        dbus_tpl,
+        "@bindir@",
+        b.exe_dir,
+    ) catch @panic("OOM rendering dingdong D-Bus service");
+    const dbus_write = b.addWriteFiles();
+    const dbus_lazy = dbus_write.add("dingdong.service", dbus_rendered);
+    b.getInstallStep().dependOn(
+        &b.addInstallFileWithDir(
+            dbus_lazy,
+            .{ .custom = "share/dbus-1/services" },
+            "org.freedesktop.Notifications.service",
+        ).step,
+    );
+
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
     if (b.args) |args| run_cmd.addArgs(args);
