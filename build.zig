@@ -42,7 +42,7 @@ pub fn build(b: *std.Build) void {
         "stable/xdg-shell/xdg-shell.xml",
     }) });
     scanner_run.addArg("-i");
-    scanner_run.addFileArg(b.path("protocols/wlr-layer-shell-unstable-v1.xml"));
+    scanner_run.addFileArg(b.path("scripts/wlr-layer-shell-unstable-v1.xml"));
     scanner_run.addArgs(&.{ "-g", "wl_compositor", "4" });
     scanner_run.addArgs(&.{ "-g", "wl_shm", "1" });
     scanner_run.addArgs(&.{ "-g", "wl_seat", "7" });
