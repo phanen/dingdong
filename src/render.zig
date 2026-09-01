@@ -8,7 +8,7 @@ const argb_bytes_per_pixel: u32 = 4;
 
 const memfd_name: [:0]const u8 = "dingdong-shm";
 const font_spec: [:0]const u8 = "Sans 12";
-const text_inset_px: i32 = 8;
+pub const text_inset_px: i32 = 8;
 
 /// CAIRO_FORMAT_ARGB32 is native-endian (0xAARRGGBB).
 /// Little-endian byte order is BGRA, matching wl_shm_format.argb8888.

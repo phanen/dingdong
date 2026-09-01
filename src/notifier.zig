@@ -8,15 +8,14 @@ const assert = std.debug.assert;
 const log = std.log.scoped(.notifier);
 
 const surface_width_px: u32 = 320;
-const surface_height_min_px: u32 = 80;
+const surface_height_min_px: u32 = body_height_padding;
 const surface_height_max_px: u32 = 600;
 const max_entries: u32 = 20;
 
 const body_line_offset_px: i32 = 18;
 
-// Text inset (8px) on each side, plus body offset for body text.
-const summary_height_padding: u32 = 16; // inset * 2
-const body_height_padding: u32 = 34; // inset * 2 + body_offset
+const summary_height_padding: u32 = @as(u32, @intCast(render.text_inset_px)) * 2;
+const body_height_padding: u32 = @as(u32, @intCast(render.text_inset_px)) * 2 + @as(u32, @intCast(body_line_offset_px));
 
 /// Spec values for freedesktop hints["urgency"]; missing or invalid
 /// falls back to .normal.
@@ -220,8 +219,9 @@ pub const Notifier = struct {
         paintNotification(&slot.image, params.summary, params.body, params.urgency);
         // Use real rendered height for stacking; pre-measure may differ.
         const rendered_h = slot.image.lastTextHeight();
+        const padding = if (params.body.len > 0) body_height_padding else summary_height_padding;
         const real_height = @min(
-            @max(rendered_h + body_height_padding, surface_height_min_px),
+            @max(rendered_h + padding, surface_height_min_px),
             surface_height_max_px,
         );
         slot.surface.setContentHeight(real_height);
